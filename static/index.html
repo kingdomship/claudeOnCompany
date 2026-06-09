@@ -321,6 +321,76 @@
     font-weight: 700;
     font-family: 'JetBrains Mono', 'Fira Code', monospace;
   }
+
+  /* Wrong-answer book */
+  .wrong-book { width: 100%; }
+
+  .wrong-book-header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 16px;
+  }
+  .wrong-book-header h3 { font-size: 1.1rem; color: #fff; }
+  .wrong-book-header .count { font-size: 0.8rem; color: var(--text-dim); }
+
+  .wrong-book-list { max-height: 360px; overflow-y: auto; }
+
+  .wrong-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 12px; border-radius: 8px; cursor: pointer;
+    transition: background 0.15s;
+  }
+  .wrong-row:hover { background: rgba(124,131,255,0.06); }
+
+  .wrong-row input[type="checkbox"] {
+    width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0;
+  }
+
+  .wrong-row .wname { flex: 1; font-size: 0.95rem; }
+  .wrong-row .wcode {
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    font-weight: 700; font-size: 1rem; color: var(--accent); min-width: 48px; text-align: center;
+  }
+  .wrong-row .wregion { font-size: 0.7rem; color: var(--text-dim); min-width: 48px; text-align: right; }
+
+  .wrong-count-badge {
+    background: linear-gradient(135deg, #f87171, #fb923c);
+    color: #fff; font-size: 0.75rem; font-weight: 700;
+    min-width: 28px; height: 24px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center; padding: 0 6px;
+  }
+
+  .wrong-book-actions {
+    display: flex; gap: 10px; margin-top: 20px; justify-content: center;
+  }
+
+  .btn-danger {
+    background: #f87171; color: #fff; border: none;
+    padding: 10px 24px; border-radius: 8px; font-size: 0.9rem;
+    font-weight: 600; cursor: pointer; transition: all 0.2s;
+  }
+  .btn-danger:hover { opacity: 0.85; }
+
+  .btn-secondary {
+    background: var(--border); color: var(--text); border: none;
+    padding: 10px 24px; border-radius: 8px; font-size: 0.9rem;
+    font-weight: 600; cursor: pointer; transition: all 0.2s;
+  }
+  .btn-secondary:hover { opacity: 0.85; }
+
+  .wrong-book-empty { text-align: center; color: var(--text-dim); padding: 40px 0; }
+
+  /* Modal wrong list */
+  .modal-wrong-list { margin-top: 4px; }
+  .modal-wrong-list .label { font-size: 0.75rem; color: var(--text-dim); margin-bottom: 8px; }
+  .modal-wrong-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 0; font-size: 0.85rem;
+  }
+  .modal-wrong-item .mn { color: var(--text); }
+  .modal-wrong-item .mc {
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    color: var(--wrong); font-weight: 600;
+  }
 </style>
 </head>
 <body>
@@ -339,6 +409,7 @@
       <option value="">全部国家</option>
     </select>
     <button class="btn" id="startBtn">开始练习</button>
+    <button class="btn-secondary" id="wrongBookBtn">错题本</button>
   </div>
 
   <div class="question-area" id="questionArea">
@@ -402,6 +473,10 @@
         <div class="stat-label">最大连击</div>
       </div>
     </div>
+    <div class="modal-wrong-list" id="modalWrongList" style="display:none">
+      <div class="label">本轮错题</div>
+      <div id="modalWrongItems"></div>
+    </div>
     <button class="btn" id="restartBtn">再来一轮</button>
   </div>
 </div>
@@ -433,6 +508,9 @@ const el = {
   modalWrong: $('#modalWrong'),
   modalMaxCombo: $('#modalMaxCombo'),
   restartBtn: $('#restartBtn'),
+  wrongBookBtn: $('#wrongBookBtn'),
+  modalWrongList: $('#modalWrongList'),
+  modalWrongItems: $('#modalWrongItems'),
 };
 
 let state = {
@@ -447,6 +525,9 @@ let state = {
   active: false,
   input: '',
   locked: false,
+  wrongList: [],      // {id, name, code} for this session's wrong answers
+  wrongMode: false,   // practicing from wrong-answer pool
+  showingWrongBook: false,
 };
 
 // Init filters
@@ -479,6 +560,13 @@ el.region.addEventListener('change', updateCountries);
 
 // Fetch question
 async function fetchQuestion() {
+  if (state.wrongMode) {
+    const resp = await fetch('/api/wrong-question');
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data.error) return null;
+    return data;
+  }
   const region = el.region.value;
   const country = el.country.value;
   const params = new URLSearchParams();
@@ -565,6 +653,11 @@ async function showResult(isCorrect, expected) {
     el.area.classList.add('wrong-flash');
     el.feedback.innerHTML = `错误, 正确答案是 <span class="correct-answer">${expected}</span>`;
     el.feedback.className = 'feedback show-wrong';
+    // Track wrong answer
+    const q = state.currentQuestion;
+    if (!state.wrongList.find(w => w.id === q.id)) {
+      state.wrongList.push({ id: q.id, name: q.name, code: expected });
+    }
     // Show which slots are wrong
     const ans = state.input.toUpperCase();
     const codes = expected.split('/').map(c => c.trim().toUpperCase());
@@ -622,14 +715,39 @@ async function nextQuestion() {
   updateSlots();
 }
 
+// Submit wrong answers to backend
+async function submitWrongAnswers() {
+  if (state.wrongList.length === 0) return;
+  const ids = state.wrongList.map(w => w.id);
+  await fetch('/api/wrong-answers/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ airport_ids: ids }),
+  });
+}
+
 // Show modal
-function showModal() {
+async function showModal() {
   state.active = false;
+  // Submit wrong answers first
+  await submitWrongAnswers();
+
   const total = state.correct + state.wrong;
   el.modalAccuracy.textContent = total > 0 ? Math.round(state.correct / total * 100) + '%' : '-';
   el.modalCorrect.textContent = state.correct;
   el.modalWrong.textContent = state.wrong;
   el.modalMaxCombo.textContent = state.maxCombo;
+
+  // Render wrong list in modal
+  if (state.wrongList.length > 0) {
+    el.modalWrongList.style.display = 'block';
+    el.modalWrongItems.innerHTML = state.wrongList.map(w =>
+      `<div class="modal-wrong-item"><span class="mn">${w.name}</span><span class="mc">${w.code}</span></div>`
+    ).join('');
+  } else {
+    el.modalWrongList.style.display = 'none';
+  }
+
   el.modal.classList.remove('hidden');
 }
 
@@ -654,6 +772,9 @@ async function startSession() {
   state.totalAvailable = total;
   state.active = true;
   state.currentQuestion = null;
+  state.wrongList = [];
+  state.wrongMode = false;
+  state.showingWrongBook = false;
 
   el.stats.style.display = 'flex';
   el.modal.classList.add('hidden');
@@ -664,7 +785,13 @@ async function startSession() {
 
 // Event handlers
 el.start.addEventListener('click', startSession);
-el.restartBtn.addEventListener('click', startSession);
+el.restartBtn.addEventListener('click', () => {
+  if (state.wrongMode) {
+    startWrongPractice();
+  } else {
+    startSession();
+  }
+});
 
 el.hidden.addEventListener('input', () => {
   if (!state.active || state.locked) return;
@@ -729,11 +856,124 @@ async function skipQuestion() {
   el.area.classList.add('wrong-flash');
   el.feedback.innerHTML = `正确答案: <span class="correct-answer">${q.code}</span>`;
   el.feedback.className = 'feedback show-wrong';
+  if (!state.wrongList.find(w => w.id === q.id)) {
+    state.wrongList.push({ id: q.id, name: q.name, code: q.code });
+  }
   updateStats();
   setTimeout(() => {
     if (state.active) nextQuestion();
   }, 1800);
 }
+
+// ── Wrong-answer book ──────────────────────────────────────────────
+
+async function showWrongBook() {
+  state.showingWrongBook = true;
+  state.active = false;
+  el.slots.style.display = 'none';
+  el.stats.style.display = 'none';
+  el.feedback.textContent = '';
+  el.feedback.className = 'feedback';
+  el.area.className = 'question-area';
+  el.wrongBookBtn.textContent = '返回';
+
+  const resp = await fetch('/api/wrong-answers');
+  const items = await resp.json();
+
+  if (items.length === 0) {
+    el.area.innerHTML = `
+      <div class="wrong-book">
+        <div class="wrong-book-header"><h3>错题本</h3></div>
+        <div class="wrong-book-empty">暂无错题，去背几轮吧</div>
+        <div class="wrong-book-actions">
+          <button class="btn-secondary" onclick="hideWrongBook()">返回</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  el.area.innerHTML = `
+    <div class="wrong-book">
+      <div class="wrong-book-header">
+        <h3>错题本</h3>
+        <span class="count">共 ${items.length} 题</span>
+      </div>
+      <div class="wrong-book-list" id="wrongBookList">
+        ${items.map((w, i) => `
+          <div class="wrong-row" data-id="${w.id}">
+            <input type="checkbox" data-wid="${w.id}">
+            <span class="wname">${w.name}</span>
+            <span class="wcode">${w.code}</span>
+            <span class="wregion">${w.region}</span>
+            <span class="wrong-count-badge">${w.wrong_count}</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="wrong-book-actions">
+        <button class="btn-danger" onclick="deleteSelectedWrong()">删除选中</button>
+        <button class="btn" onclick="startWrongPractice()">背诵错题</button>
+        <button class="btn-secondary" onclick="hideWrongBook()">返回</button>
+      </div>
+    </div>`;
+}
+
+function hideWrongBook() {
+  state.showingWrongBook = false;
+  el.wrongBookBtn.textContent = '错题本';
+  el.area.innerHTML = '<div class="start-hint">点击「开始练习」或按 <b>Enter</b> 开始</div>';
+  el.area.className = 'question-area';
+  el.modal.classList.add('hidden');
+}
+
+async function deleteSelectedWrong() {
+  const checked = document.querySelectorAll('#wrongBookList input[type="checkbox"]:checked');
+  if (checked.length === 0) return;
+  const ids = Array.from(checked).map(cb => parseInt(cb.dataset.wid));
+  await fetch('/api/wrong-answers', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  });
+  showWrongBook(); // refresh
+}
+
+async function startWrongPractice() {
+  const countResp = await fetch('/api/wrong-count');
+  const { count } = await countResp.json();
+  if (count === 0) return;
+
+  state.correct = 0;
+  state.wrong = 0;
+  state.combo = 0;
+  state.maxCombo = 0;
+  state.questionsAsked = new Set();
+  state.totalAvailable = count;
+  state.active = true;
+  state.currentQuestion = null;
+  state.wrongList = [];
+  state.wrongMode = true;
+  state.showingWrongBook = false;
+
+  el.wrongBookBtn.textContent = '错题本';
+  el.stats.style.display = 'flex';
+  el.modal.classList.add('hidden');
+  updateStats();
+  await nextQuestion();
+  el.hidden.focus();
+}
+
+// Toggle wrong book
+el.wrongBookBtn.addEventListener('click', () => {
+  if (state.showingWrongBook) {
+    hideWrongBook();
+  } else {
+    if (state.active) {
+      state.active = false;
+      state.locked = true;
+    }
+    showWrongBook();
+  }
+});
 
 // Keep focus
 document.addEventListener('click', () => {
